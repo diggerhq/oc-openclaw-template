@@ -1,0 +1,22 @@
+{
+  "name": "openclaw-template-oc",
+  "version": "1.0.0",
+  "description": "Managed OpenClaw offering on OpenComputer",
+  "type": "module",
+  "scripts": {
+    "build-snapshot": "tsx src/build-snapshot.ts",
+    "provision": "tsx src/provision-claw.ts",
+    "health": "tsx src/fleet-health.ts",
+    "update": "tsx src/fleet-update.ts",
+    "secrets": "tsx src/manage-secrets.ts",
+    "configure-telegram": "tsx src/configure-telegram.ts",
+    "chat": "tsx src/chat-server.ts"
+  },
+  "dependencies": {
+    "@opencomputer/sdk": "^0.5.13"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.0",
+    "typescript": "^5.5.0"
+  }
+}
