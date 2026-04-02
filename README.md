@@ -1,64 +1,46 @@
 # Managed OpenClaw on OpenComputer
 
-Run isolated, per-employee OpenClaw instances inside OpenComputer sandboxes instead of raw EC2 instances.
+Deploy isolated, per-employee OpenClaw AI agent instances inside OpenComputer sandboxes. Each employee gets their own sandboxed agent accessible via Telegram, a web chat UI, or both.
 
-## Why OpenComputer instead of EC2?
+## What You Get
 
-| Concern | EC2 Approach | OpenComputer Approach |
-|---------|-------------|----------------------|
-| Provisioning | Golden AMI + user-data scripts | `Sandbox.create()` with declarative `Image` |
-| Time to ready | 2-5 minutes (boot + provision) | Seconds (from snapshot) |
-| Isolation | Instance-level | VM-level (KVM) -- same security, less ops |
-| Scaling | Launch/terminate EC2 + Elastic IP | `Sandbox.create()` / `sandbox.kill()` |
-| Hibernation | Stop instance ($0 compute, pay EBS) | `sandbox.hibernate()` -- free, instant wake |
-| Secrets | SSM Parameter Store | `SecretStore` with encrypted-at-rest + egress allowlist |
-| Fleet updates | SSM Run Command batches | `sandbox.exec.run("npm i -g openclaw@latest")` |
-| Health checks | Lambda + CloudWatch | Direct `sandbox.exec.run("openclaw health --json")` |
-| Cost control | EventBridge start/stop schedules | Auto-hibernate on idle timeout |
-| State backup | EBS snapshots | Checkpoints (instant, forkable) |
-| Networking | Elastic IP + Caddy + nip.io | Preview URLs (built-in HTTPS, zero config) |
+- **Instant provisioning** — new employee agents spin up in seconds from a pre-built snapshot
+- **Full isolation** — each agent runs in its own KVM-backed sandbox with dedicated resources
+- **Telegram integration** — connect each agent to its own Telegram bot
+- **Web chat UI** — built-in chat proxy so employees can talk to their agent from a browser
+- **Auto-hibernate** — sandboxes sleep when idle, wake instantly on demand
+- **Zero infrastructure** — no servers, DNS, reverse proxies, or certificates to manage
+- **Fleet management** — health checks, rolling updates, and config changes across all agents
+- **Checkpoint & restore** — snapshot full agent state, fork it for new employees
 
 ## Architecture
 
 ```
-         Management Script / API
-         (provision-claw.ts)
-                 |
-                 v
-          OpenComputer API
-          (sandbox lifecycle)
-                 |
-    +------------+------------+
-    |            |            |
-+---+---+  +----+---+  +----+---+
-| Sandbox|  | Sandbox|  | Sandbox|
-| emp-001|  | emp-002|  | emp-N  |
-|        |  |        |  |        |
-|OpenClaw|  |OpenClaw|  |OpenClaw|
-+--------+  +--------+  +--------+
-    |            |            |
- TG Bot 1   TG Bot 2    TG Bot N
+    Browser (chat UI)          Telegram
+         |                        |
+         v                        v
+   ┌─────────────┐         ┌───────────┐
+   │ Chat Server  │         │ TG Bot API│
+   │ (proxy via   │         │           │
+   │  OC SDK)     │         └─────┬─────┘
+   └──────┬──────┘               │
+          │                      │
+          v                      v
+   ┌──────────── OpenComputer API ────────────┐
+   │                                          │
+   │  ┌──────────┐ ┌──────────┐ ┌──────────┐  │
+   │  │ Sandbox  │ │ Sandbox  │ │ Sandbox  │  │
+   │  │ emp-001  │ │ emp-002  │ │ emp-N    │  │
+   │  │          │ │          │ │          │  │
+   │  │ OpenClaw │ │ OpenClaw │ │ OpenClaw │  │
+   │  │ Gateway  │ │ Gateway  │ │ Gateway  │  │
+   │  │ (loopback│ │ (loopback│ │ (loopback│  │
+   │  │  only)   │ │  only)   │ │  only)   │  │
+   │  └──────────┘ └──────────┘ └──────────┘  │
+   └──────────────────────────────────────────┘
 ```
 
-## Phases
-
-### Phase 1: Scripted Provisioning (Start Here)
-- Build a reusable OpenClaw snapshot (golden image equivalent)
-- Single-command provisioning per employee
-- Secrets stored in OpenComputer SecretStore (encrypted, egress-restricted)
-- HTTPS via Preview URLs (zero DNS/Caddy management)
-
-### Phase 2: Fleet Management
-- Registry in `fleet-registry.json` (upgrade to DynamoDB/PG later)
-- Health monitoring via `fleet-health.ts`
-- Fleet-wide commands via `sandbox.exec.run()`
-- Cost control via auto-hibernate (idle timeout)
-
-### Phase 3: Operational Maturity
-- Rolling updates with health-gated rollback
-- Config hot-reload via `openclaw config set`
-- Checkpoint-based backup and instant fork for new employees
-- Management API wrapping all operations
+The gateway binds to loopback only — no ports are exposed externally. All chat access goes through the proxy server, which connects to sandboxes via the OpenComputer SDK.
 
 ## Quick Start
 
@@ -68,53 +50,61 @@ npm install
 
 # Set environment
 export OPENCOMPUTER_API_KEY="your-api-key"
-export OPENCOMPUTER_API_URL="https://app.opencomputer.dev"  # or your self-hosted URL
 
-# 1. Build the OpenClaw snapshot (one-time, ~2 min)
+# 1. Build the OpenClaw snapshot (one-time, ~3 min)
 npx tsx src/build-snapshot.ts
 
-# 2. Provision an employee claw (Telegram is optional)
+# 2. Provision an employee agent
 npx tsx src/provision-claw.ts \
   --employee-id emp-001 \
   --anthropic-api-key "sk-ant-..."
 
-# 3. (Optional) Add Telegram later
+# 3. Start the chat server
+npx tsx src/chat-server.ts
+# Open http://localhost:3000/emp-001
+
+# 4. (Optional) Add Telegram
 npx tsx src/configure-telegram.ts \
   --employee-id emp-001 \
   --tg-bot-token "123456:ABC..." \
   --tg-user-id "987654321"
 
-# 4. (Optional) Create encrypted secret store for an employee
-npx tsx src/manage-secrets.ts create \
-  --employee-id emp-001 \
-  --anthropic-api-key "sk-ant-..."
-
 # 5. Check fleet health
 npx tsx src/fleet-health.ts
+```
 
-# 6. Run fleet-wide update
-npx tsx src/fleet-update.ts --version latest
+## Provisioning Options
+
+```bash
+npx tsx src/provision-claw.ts \
+  --employee-id emp-001 \
+  --anthropic-api-key "sk-ant-..." \
+  --model "anthropic/claude-sonnet-4-6" \   # default
+  --timeout 600 \                            # idle timeout in seconds
+  --memory 4096                              # sandbox memory in MB
 ```
 
 ## Files
 
 | File | Purpose |
 |------|---------|
-| `src/build-snapshot.ts` | Build a reusable OpenClaw snapshot (golden image equivalent) |
-| `src/provision-claw.ts` | Provision a single employee's OpenClaw sandbox |
-| `src/fleet-health.ts` | Health check all running claws |
+| `src/build-snapshot.ts` | Build a reusable OpenClaw snapshot with Node.js, OpenClaw, and Telegram deps pre-installed |
+| `src/build-checkpoint.ts` | Alternative: build via checkpoint (step-by-step, more control) |
+| `src/provision-claw.ts` | Provision a single employee's OpenClaw sandbox from snapshot |
+| `src/provision-from-checkpoint.ts` | Provision from a checkpoint instead of snapshot |
+| `src/configure-telegram.ts` | Add Telegram to an existing employee's agent |
+| `src/chat-server.ts` | Web chat proxy — serves a chat UI per employee, proxies to sandbox via OC SDK |
+| `src/chat-ui/index.html` | Chat UI frontend (served by chat-server) |
+| `src/fleet-health.ts` | Health check all running agents |
 | `src/fleet-update.ts` | Rolling update across the fleet |
-| `src/manage-secrets.ts` | Create/update secret stores for employees |
-| `src/configure-telegram.ts` | Add Telegram to an existing claw |
+| `src/manage-secrets.ts` | Create/update encrypted secret stores for employees |
 | `src/registry.ts` | Fleet registry helpers (read/write `fleet-registry.json`) |
 | `src/config.ts` | Shared configuration and constants |
 
-## Key Risks & Mitigations
+## Security
 
-| Risk | Mitigation |
-|------|-----------|
-| Telegram bot creation doesn't scale (BotFather is manual) | Pre-create bots in batches, store tokens in SecretStore |
-| Shared Anthropic key hits rate limits | Use per-employee keys or OpenClaw's auth-profile rotation |
-| Sandbox sprawl costs | Auto-hibernate on idle (default 5 min), configurable timeout |
-| Config drift across fleet | All config via provisioning params + `fleet-update.ts` |
-| Sandbox eviction | Checkpoints preserve full state; auto-restore on wake |
+- **Gateway is loopback-only** — no network ports exposed from any sandbox
+- **Chat proxy** — browser never sees gateway URLs or tokens; all access goes through the server-side OC SDK
+- **Per-employee tokens** — each sandbox gets a unique gateway auth token generated at provision time
+- **Tool auto-approval** — exec commands are auto-approved since agents run in isolated sandboxes
+- **Idle timeout** — sandboxes auto-hibernate after configurable idle period (default 10 min)

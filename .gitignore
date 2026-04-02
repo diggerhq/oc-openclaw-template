@@ -1,3 +1,5 @@
 node_modules
+.env
 fleet-register.json
 fleet-registry.json
+config.bat
